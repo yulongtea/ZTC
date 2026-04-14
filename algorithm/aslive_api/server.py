@@ -96,6 +96,62 @@ _event_seq = 0
 _ui_queue = None
 _ui_task = None
 
+# 设备探测结果（启动时检测一次）
+_device_status = {
+    "camera": {"available": False, "detail": ""},
+    "microphone": {"available": False, "detail": ""},
+    "tts": {"available": False, "detail": ""},
+    "asr": {"available": False, "detail": ""},
+    "llm": {"available": False, "detail": ""},
+}
+
+
+def _probe_devices():
+    """启动时探测硬件设备可用性"""
+    import numpy as np
+    from glob import glob
+
+    _project_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+    # ---- 摄像头 ----
+    try:
+        import cv2
+        cap = cv2.VideoCapture(0)
+        if cap.isOpened():
+            ret, _ = cap.read()
+            cap.release()
+            _device_status["camera"] = {"available": ret, "detail": "可用" if ret else "无法读取画面"}
+        else:
+            _device_status["camera"] = {"available": False, "detail": "未检测到摄像头"}
+    except Exception as e:
+        _device_status["camera"] = {"available": False, "detail": str(e)[:60]}
+
+    # ---- 麦克风 ----
+    try:
+        import sounddevice as sd
+        info = sd.query_devices(kind="input")
+        if info and info.get("max_input_channels", 0) > 0:
+            _device_status["microphone"] = {"available": True, "detail": info.get("name", "可用")}
+        else:
+            _device_status["microphone"] = {"available": False, "detail": "无输入设备"}
+    except Exception as e:
+        _device_status["microphone"] = {"available": False, "detail": str(e)[:60]}
+
+    # ---- TTS (Kokoro) ----
+    tts_hits = glob(os.path.join(_project_root, "models", "*kokoro*", "**", "*.onnx"), recursive=True)
+    _device_status["tts"] = {"available": bool(tts_hits), "detail": "Kokoro TTS 可用" if tts_hits else "模型文件缺失"}
+
+    # ---- ASR (SenseVoice) ----
+    asr_hits = glob(os.path.join(_project_root, "models", "*sensevoice*", "**", "*.onnx"), recursive=True)
+    asr_ok = bool(asr_hits)
+    _device_status["asr"] = {"available": asr_ok, "detail": "SenseVoice 可用" if asr_ok else "模型文件缺失"}
+
+    # ---- LLM (Qwen) ----
+    qwen_hits = glob(os.path.join(_project_root, "models", "*qwen*.gguf"))
+    _device_status["llm"] = {"available": bool(qwen_hits), "detail": "Qwen 可用" if qwen_hits else "模型文件缺失"}
+
+    print("[设备探测] " + " | ".join(f"{k}={'OK' if v['available'] else 'MISS'}" for k, v in _device_status.items()))
+
 
 def set_ui_queue(ui_queue):
     global _ui_queue
@@ -122,11 +178,17 @@ async def broadcast_event(payload: Dict[str, Any]):
 
 async def _consume_ui_queue():
     while True:
-        if _ui_queue is None:
-            await asyncio.sleep(0.2)
-            continue
-        payload = await asyncio.to_thread(_ui_queue.get)
-        await broadcast_event(payload)
+        try:
+            if _ui_queue is None:
+                await asyncio.sleep(0.2)
+                continue
+            payload = await asyncio.to_thread(_ui_queue.get)
+            # 验证 payload 可 JSON 序列化
+            json.dumps(payload, ensure_ascii=False)
+            await broadcast_event(payload)
+        except Exception as e:
+            print(f"[UI Queue Consumer] Error: {e}")
+            await asyncio.sleep(0.1)
 
 
 def _tts_dir() -> Path:
@@ -419,6 +481,12 @@ async def health_check():
     }
 
 
+@app.get("/api/devices/status")
+async def devices_status():
+    """返回启动时探测的设备可用性状态"""
+    return {"devices": _device_status}
+
+
 @app.get("/api/conversations/{session_id}")
 async def get_conversations(session_id: str, limit: int = 10):
     """获取对话历史"""
@@ -683,8 +751,16 @@ async def startup_event():
     print("智护长伴 - 端侧康养智能体")
     print("=" * 50)
 
-    # 初始化服务（使用模拟模式，因为没有实际模型文件）
-    success = initialize_services(use_mock=True)
+    # 探测硬件设备
+    _probe_devices()
+
+    # 如果 main.py 没有预先初始化服务，这里作为兜底
+    if brain is None:
+        print("[启动] main.py 未初始化服务，使用兜底初始化")
+        success = initialize_services(use_mock=True)
+    else:
+        print("[启动] 服务已由 main.py 初始化")
+        success = True
 
     if success:
         print("=" * 50)

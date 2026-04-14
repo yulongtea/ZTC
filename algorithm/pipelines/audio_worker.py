@@ -166,6 +166,8 @@ class AudioPipeline:
         """
         使用SenseVoice模型进行语音识别（使用 funasr-onnx 库）
 
+        直接使用 in-memory WAV 传递，跳过 numpy 直传尝试以减少延迟。
+
         Args:
             audio_data: 音频数据
             sample_rate: 采样率
@@ -189,58 +191,56 @@ class AudioPipeline:
                     quantize=True
                 )
 
-            # 保存为临时 WAV 文件
-            with tempfile.NamedTemporaryFile(suffix='.wav', delete=False) as temp_file:
-                temp_path = temp_file.name
-
             # 重采样到16kHz
             if sample_rate != 16000:
                 from scipy import signal
                 number_of_samples = round(len(audio_data) * float(16000) / sample_rate)
                 audio_data = signal.resample(audio_data, number_of_samples)
 
-            # 归一化
+            # 归一化：使用固定范围避免噪音导致的不稳定
             audio_data = audio_data.astype(np.float32)
-            if np.max(np.abs(audio_data)) > 0:
-                audio_data = audio_data / np.max(np.abs(audio_data))
+            max_val = np.max(np.abs(audio_data))
+            if max_val > 1e-6:
+                audio_data = audio_data / max_val * 0.95
 
-            # 写入 WAV
-            with wave.open(temp_path, 'wb') as wav_file:
-                wav_file.setnchannels(1)
-                wav_file.setsampwidth(2)
-                wav_file.setframerate(16000)
-                audio_int16 = (audio_data * 32768).astype(np.int16)
-                wav_file.writeframes(audio_int16.tobytes())
+            # 直接写临时 WAV 文件（funasr-onnx 需要文件路径）
+            audio_int16 = (audio_data * 32767).astype(np.int16)
 
+            tmp = tempfile.NamedTemporaryFile(suffix='.wav', delete=False)
+            tmp_path = tmp.name
             try:
-                # 识别
+                with wave.open(tmp, 'wb') as wav_file:
+                    wav_file.setnchannels(1)
+                    wav_file.setsampwidth(2)
+                    wav_file.setframerate(16000)
+                    wav_file.writeframes(audio_int16.tobytes())
+                tmp.close()
+
                 res = self._sensevoice_model(
-                    [temp_path],
-                    language="auto",  # 自动检测语言
-                    use_itn=True      # 使用逆文本正则化
+                    [tmp_path],
+                    language="auto",
+                    use_itn=True
                 )
-
-                # 后处理结果
-                if res and len(res) > 0:
-                    text = rich_transcription_postprocess(res[0])
-
-                    return {
-                        'text': text,
-                        'language': 'zh',
-                        'confidence': 0.95,
-                        'engine': 'sensevoice-onnx'
-                    }
-                else:
-                    return {
-                        'text': '',
-                        'language': 'zh',
-                        'error': 'SenseVoice返回空结果'
-                    }
-
             finally:
-                # 删除临时文件
-                if os.path.exists(temp_path):
-                    os.remove(temp_path)
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+
+            if res and len(res) > 0:
+                text = rich_transcription_postprocess(res[0])
+                return {
+                    'text': text,
+                    'language': 'zh',
+                    'confidence': 0.95,
+                    'engine': 'sensevoice-onnx'
+                }
+
+            return {
+                'text': '',
+                'language': 'zh',
+                'error': 'SenseVoice returned empty'
+            }
 
         except ImportError as e:
             return {

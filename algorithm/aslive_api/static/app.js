@@ -1,5 +1,6 @@
 // ===================================
 // 智护长伴 - 完整应用逻辑
+// v2.2: 去掉点击说话按钮，纯后端语音识别 + SSE 事件驱动
 // ===================================
 
 // API 配置
@@ -8,19 +9,12 @@ let sessionId = 'default_' + Date.now();
 
 // 状态管理
 const state = {
-    isRecording: false,
-    isProcessing: false,
-    isSpeaking: false,
-    audioBlob: null,
-    mediaRecorder: null,
-    audioChunks: [],
     sseConnection: null,
     lastEventId: 0,
-    lastAudioUrl: null,
     lastAssistantText: null,
-    lastConversationText: null,
     healthRecords: [],
-    emergencyContacts: []
+    emergencyContacts: [],
+    isSpeaking: false
 };
 
 // ===================================
@@ -28,48 +22,15 @@ const state = {
 // ===================================
 document.addEventListener('DOMContentLoaded', () => {
     console.log('智护长伴启动...');
-    initEventListeners();
+    loadDeviceStatus();
     initSSEConnection();
     loadHealthData();
     loadEmergencyContacts();
     addWelcomeMessage();
-    checkSystemHealth();
 });
 
-function initEventListeners() {
-    // 语音按钮
-    const voiceButton = document.getElementById('voice-button');
-    if (voiceButton) {
-        voiceButton.addEventListener('click', toggleRecording);
-    }
-
-    // 播放按钮
-    const playButton = document.getElementById('play-button');
-    if (playButton) {
-        playButton.addEventListener('click', playLastResponse);
-    }
-
-    // 智能家居控制按钮
-    const controlButtons = document.querySelectorAll('.control-button');
-    controlButtons.forEach(button => {
-        button.addEventListener('click', handleSmartHomeControl);
-    });
-
-    // 添加健康记录按钮
-    const addRecordButton = document.getElementById('add-record-button');
-    if (addRecordButton) {
-        addRecordButton.addEventListener('click', showAddHealthRecordDialog);
-    }
-
-    // 紧急求助按钮
-    const emergencyButton = document.getElementById('emergency-button');
-    if (emergencyButton) {
-        emergencyButton.addEventListener('click', handleEmergency);
-    }
-}
-
 // ===================================
-// SSE 连接 - 实时事件推送
+// SSE 连接 - 实时事件推送（唯一数据通道）
 // ===================================
 function initSSEConnection() {
     try {
@@ -91,16 +52,14 @@ function initSSEConnection() {
             }
         };
 
-        eventSource.onerror = (error) => {
-            console.error('SSE连接错误:', error);
-            // 5秒后重连
+        eventSource.onerror = () => {
+            console.error('SSE连接错误，5秒后重连');
             setTimeout(initSSEConnection, 5000);
         };
 
         state.sseConnection = eventSource;
     } catch (error) {
         console.error('SSE初始化失败:', error);
-        // SSE不支持，降级为轮询
         setInterval(pollEvents, 5000);
     }
 }
@@ -133,7 +92,6 @@ function handleServerEvent(event) {
 }
 
 function pollEvents() {
-    // SSE不支持时的降级方案
     fetch(`${API_BASE}/events/poll?since=${state.lastEventId}`)
         .then(response => response.json())
         .then(({ events, latest }) => {
@@ -152,14 +110,10 @@ function pollEvents() {
 // 事件处理
 // ===================================
 function handleEmergencyAlert(data) {
-    console.log('紧急警报:', data);
+    showNotification('紧急警报', data.message || '检测到紧急情况！', 'emergency');
 
-    // 显示紧急通知
-    showNotification('🆘 紧急警报', data.message || '检测到紧急情况！', 'emergency');
-
-    // 播放警报声音（如果支持）
     if ('Notification' in window && Notification.permission === 'granted') {
-        new Notification('🆘 智护长伴 - 紧急警报', {
+        new Notification('智护长伴 - 紧急警报', {
             body: data.message,
             icon: '/static/icon-192.png',
             tag: 'emergency',
@@ -169,35 +123,34 @@ function handleEmergencyAlert(data) {
 }
 
 function handleCareReminder(data) {
-    console.log('关怀提醒:', data);
+    showNotification('关怀提醒', data.message || '该起来活动活动了', 'info');
+    appendAssistantMessage(data.message);
 
-    // 显示关怀提醒
-    showNotification('💝 关怀提醒', data.message || '该起来活动活动了', 'info');
-
-    // 添加到对话
-    addAssistantMessage(data.message);
+    if (data.audio_b64) {
+        playBase64Audio(data.audio_b64);
+    } else if (data.message) {
+        speakText(data.message);
+    }
 }
 
 function handleConversationEvent(data) {
-    console.log('对话事件:', data);
-
     if (data.user_input) {
-        addUserMessage(data.user_input);
-        state.lastConversationText = data.user_input;
+        appendUserMessage(data.user_input);
+        updateStatus('mic', 'idle');
     }
 
     if (data.response) {
-        addAssistantMessage(data.response);
         state.lastAssistantText = data.response;
-        enablePlayButton(true);
+        appendAssistantMessage(data.response);
     }
 
-    if (data.audio_url) {
-        state.lastAudioUrl = data.audio_url;
-        enablePlayButton(true);
+    // TTS 音频直传 base64，自动播放
+    if (data.audio_b64) {
+        playBase64Audio(data.audio_b64);
+    } else if (data.response) {
+        speakText(data.response);
     }
 
-    // 如果有工具调用，显示反馈
     if (data.tool_used) {
         showActionFeedback(`工具已执行: ${data.tool_used}`);
         syncSmartHomeCardByTool(data.tool_used, data.user_input || '', null);
@@ -205,14 +158,11 @@ function handleConversationEvent(data) {
 }
 
 function handleToolExecuted(data) {
-    console.log('工具执行:', data);
     showActionFeedback(`已执行: ${data.tool}`);
     syncSmartHomeCardByTool(data.tool, '', data.args || null);
 }
 
 function handleVideoEvent(data) {
-    console.log('视频事件:', data);
-
     if (data.action === 'fall_detected') {
         updateStatus('camera', 'danger');
     } else {
@@ -221,231 +171,57 @@ function handleVideoEvent(data) {
 }
 
 // ===================================
-// 语音录制
+// 对话显示（追加式，不是覆盖式）
 // ===================================
-async function toggleRecording() {
-    if (state.isRecording) {
-        stopRecording();
-    } else {
-        await startRecording();
-    }
+function appendUserMessage(text) {
+    const container = document.getElementById('conversation-container');
+    if (!container) return;
+
+    const div = document.createElement('div');
+    div.className = 'user-message';
+    div.innerHTML = `<div class="message-label">您说：</div><div class="message-content">${escapeHtml(text)}</div>`;
+    container.appendChild(div);
+    container.scrollTop = container.scrollHeight;
 }
 
-async function startRecording() {
-    if (state.isRecording || state.isProcessing || state.isSpeaking) {
-        console.log('正在处理中，请稍候...');
-        return;
-    }
+function appendAssistantMessage(text) {
+    const container = document.getElementById('conversation-container');
+    if (!container) return;
 
+    const div = document.createElement('div');
+    div.className = 'assistant-message';
+    div.innerHTML = `
+        <div class="message-label">助手：</div>
+        <div class="message-content">${escapeHtml(text)}</div>
+    `;
+    container.appendChild(div);
+    container.scrollTop = container.scrollHeight;
+}
+
+function addWelcomeMessage() {
+    appendAssistantMessage('爷爷/奶奶，您好！我是智护长伴。请直接对着我说话，我会帮助您。');
+}
+
+function escapeHtml(str) {
+    const d = document.createElement('div');
+    d.textContent = str;
+    return d.innerHTML;
+}
+
+// ===================================
+// 音频播放
+// ===================================
+function playBase64Audio(b64) {
+    if (!b64) return;
     try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        state.mediaRecorder = new MediaRecorder(stream, {
-            mimeType: 'audio/webm;codecs=opus'
-        });
-        state.audioChunks = [];
-
-        state.mediaRecorder.ondataavailable = (event) => {
-            if (event.data.size > 0) {
-                state.audioChunks.push(event.data);
-            }
-        };
-
-        state.mediaRecorder.onstop = async () => {
-            state.mediaRecorder.stream.getTracks().forEach(track => track.stop());
-
-            const mimeType = state.mediaRecorder.mimeType || 'audio/webm';
-            state.audioBlob = new Blob(state.audioChunks, { type: mimeType });
-
-            console.log('录音完成，大小:', state.audioBlob.size, '字节');
-
-            state.isRecording = false;
-            updateVoiceButtonState('idle');
-            await processAudio();
-        };
-
-        state.mediaRecorder.start(100);
-        state.isRecording = true;
-        updateVoiceButtonState('recording');
-        updateStatus('mic', 'listening');
-
-    } catch (error) {
-        console.error('无法访问麦克风:', error);
-        showNotification('错误', '无法访问麦克风，请检查权限设置', 'error');
-    }
-}
-
-function stopRecording() {
-    if (!state.isRecording) {
-        console.log('当前没有录音');
-        return;
-    }
-
-    console.log('停止录音...');
-    if (state.mediaRecorder && state.mediaRecorder.state === 'recording') {
-        state.mediaRecorder.stop();
-    }
-
-    state.isRecording = false;
-    updateVoiceButtonState('processing');
-    updateStatus('mic', 'processing');
-}
-
-async function processAudio() {
-    state.isProcessing = true;
-    updateStatus('mic', 'processing');
-
-    try {
-        console.log('开始处理音频...');
-        const wavBlob = await convertToWav(state.audioBlob);
-        console.log('WAV 转换完成，大小:', wavBlob.size, '字节');
-
-        const reader = new FileReader();
-        reader.onloadend = async () => {
-            try {
-                const base64Audio = reader.result.split(',')[1];
-                console.log('音频 Base64 大小:', base64Audio.length, '字符');
-
-                const response = await fetch(`${API_BASE}/audio/process`, {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({
-                        audio: base64Audio,
-                        session_id: sessionId
-                    })
-                });
-
-                const data = await response.json();
-                console.log('响应数据:', data);
-
-                if (data.error) {
-                    throw new Error(data.error);
-                }
-
-                // 显示识别的文本
-                if (data.text) {
-                    addUserMessage(data.text);
-                    state.lastConversationText = data.text;
-                }
-
-                // 显示AI回复
-                if (data.response) {
-                    addAssistantMessage(data.response);
-
-                    state.lastAssistantText = data.response;
-                    enablePlayButton(true);
-                    if (data.audio_url) {
-                        state.lastAudioUrl = data.audio_url;
-                    }
-                }
-                state.isProcessing = false;
-                updateStatus('mic', 'idle');
-
-            } catch (error) {
-                console.error('处理音频时出错:', error);
-                addAssistantMessage(`处理失败: ${error.message}`);
-                state.isProcessing = false;
-                updateStatus('mic', 'error');
-            }
-        };
-        reader.readAsDataURL(wavBlob);
-
-    } catch (error) {
-        console.error('音频转换失败:', error);
-        addAssistantMessage(`音频转换失败: ${error.message}`);
-        state.isProcessing = false;
-        updateStatus('mic', 'error');
-    }
-}
-
-async function convertToWav(blob) {
-    return new Promise((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = async () => {
-            try {
-                const arrayBuffer = reader.result;
-                const audioContext = new (window.AudioContext || window.webkitAudioContext)({
-                    sampleRate: 16000
-                });
-
-                const audioBuffer = await audioContext.decodeAudioData(arrayBuffer);
-
-                const numberOfChannels = 1;
-                const sampleRate = 16000;
-                const bitsPerSample = 16;
-                const bytesPerSample = bitsPerSample / 8;
-                const blockAlign = numberOfChannels * bytesPerSample;
-
-                let audioData;
-                if (audioBuffer.numberOfChannels > 1) {
-                    const leftChannel = audioBuffer.getChannelData(0);
-                    const rightChannel = audioBuffer.getChannelData(1);
-                    audioData = new Float32Array(leftChannel.length);
-                    for (let i = 0; i < leftChannel.length; i++) {
-                        audioData[i] = (leftChannel[i] + rightChannel[i]) / 2;
-                    }
-                } else {
-                    audioData = audioBuffer.getChannelData(0);
-                }
-
-                const dataLength = audioData.length * bytesPerSample;
-                const buffer = new ArrayBuffer(44 + dataLength);
-                const view = new DataView(buffer);
-
-                const writeString = (offset, string) => {
-                    for (let i = 0; i < string.length; i++) {
-                        view.setUint8(offset + i, string.charCodeAt(i));
-                    }
-                };
-
-                writeString(0, 'RIFF');
-                view.setUint32(4, 36 + dataLength, true);
-                writeString(8, 'WAVE');
-                writeString(12, 'fmt ');
-                view.setUint32(16, 16, true);
-                view.setUint16(20, 1, true);
-                view.setUint16(22, numberOfChannels, true);
-                view.setUint32(24, sampleRate, true);
-                view.setUint32(28, sampleRate * blockAlign, true);
-                view.setUint16(32, blockAlign, true);
-                view.setUint16(34, bitsPerSample, true);
-                writeString(36, 'data');
-                view.setUint32(40, dataLength, true);
-
-                let offset = 44;
-                for (let i = 0; i < audioData.length; i++) {
-                    const sample = Math.max(-1, Math.min(1, audioData[i]));
-                    const intSample = sample < 0 ? sample * 0x8000 : sample * 0x7FFF;
-                    view.setInt16(offset, intSample, true);
-                    offset += 2;
-                }
-
-                audioContext.close();
-                resolve(new Blob([buffer], { type: 'audio/wav' }));
-
-            } catch (error) {
-                reject(error);
-            }
-        };
-        reader.onerror = () => reject(reader.error);
-        reader.readAsArrayBuffer(blob);
-    });
-}
-
-function playTTS(base64Audio) {
-    try {
-        const audioData = atob(base64Audio);
-        const arrayBuffer = new ArrayBuffer(audioData.length);
-        const view = new Uint8Array(arrayBuffer);
-
-        for (let i = 0; i < audioData.length; i++) {
-            view[i] = audioData.charCodeAt(i);
+        const binaryStr = atob(b64);
+        const bytes = new Uint8Array(binaryStr.length);
+        for (let i = 0; i < binaryStr.length; i++) {
+            bytes[i] = binaryStr.charCodeAt(i);
         }
-
-        const audioBlob = new Blob([arrayBuffer], { type: 'audio/wav' });
-        const audioUrl = URL.createObjectURL(audioBlob);
-
-        const audio = new Audio(audioUrl);
-        audio.play();
+        const blob = new Blob([bytes], { type: 'audio/wav' });
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
 
         state.isSpeaking = true;
         updateStatus('ai', 'speaking');
@@ -453,294 +229,24 @@ function playTTS(base64Audio) {
         audio.onended = () => {
             state.isSpeaking = false;
             updateStatus('ai', 'online');
-            URL.revokeObjectURL(audioUrl);
+            URL.revokeObjectURL(url);
         };
-
+        audio.onerror = () => {
+            state.isSpeaking = false;
+            updateStatus('ai', 'online');
+            URL.revokeObjectURL(url);
+        };
+        audio.play().catch(() => {});
     } catch (error) {
-        console.error('TTS 播放失败:', error);
+        console.error('Audio play error:', error);
         state.isSpeaking = false;
         updateStatus('ai', 'online');
     }
 }
 
-function playLastResponse() {
-    // 优先播放助手response文本（你要求的“好的，已为你打开客厅灯”这类）
-    if (state.lastAssistantText) {
-        speakText(state.lastAssistantText);
-        return;
-    }
-    if (state.lastAudioUrl) {
-        const audio = new Audio(state.lastAudioUrl);
-        state.isSpeaking = true;
-        updateStatus('ai', 'speaking');
-        audio.play().catch(() => {
-            showToast('播放失败', 'error');
-            state.isSpeaking = false;
-            updateStatus('ai', 'online');
-        });
-        audio.onended = () => {
-            state.isSpeaking = false;
-            updateStatus('ai', 'online');
-        };
-        return;
-    }
-    if (state.lastConversationText) {
-        speakText(state.lastConversationText);
-        return;
-    }
-    showToast('暂无语音可播放', 'info');
-}
-
 // ===================================
-// 智能家居控制
+// 事件日志
 // ===================================
-function handleSmartHomeControl(event) {
-    const button = event.currentTarget;
-    const device = button.dataset.device;
-    const location = button.dataset.location;
-
-    console.log('控制设备:', device, location);
-
-    // 切换激活状态
-    button.classList.toggle('active');
-
-    const statusElement = button.querySelector('.control-status');
-    let newStatus = '开';
-    let action = '打开';
-
-    if (button.classList.contains('active')) {
-        newStatus = '开';
-        action = '打开';
-    } else {
-        newStatus = '关';
-        action = '关闭';
-    }
-
-    // 更新状态显示
-    if (device === 'light') {
-        statusElement.textContent = newStatus;
-        showActionFeedback(`${action}了${location}的灯`);
-    } else if (device === 'ac') {
-        statusElement.textContent = '26°C';
-        showActionFeedback(`空调已调至26度`);
-    } else if (device === 'curtain') {
-        statusElement.textContent = newStatus;
-        showActionFeedback(`${action}了窗帘`);
-    } else if (device === 'tv') {
-        statusElement.textContent = newStatus;
-        showActionFeedback(`${action}了电视`);
-    } else if (device === 'music') {
-        statusElement.textContent = newStatus;
-        showActionFeedback(`${action}了音乐`);
-    }
-
-    // 发送控制命令到后端
-    sendDeviceControl(device, location, action);
-}
-
-async function sendDeviceControl(device, location, action) {
-    try {
-        await fetch(`${API_BASE}/smart-home/control`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                device: device,
-                location: location,
-                action: action
-            })
-        });
-    } catch (error) {
-        console.error('发送设备控制失败:', error);
-    }
-}
-
-function showActionFeedback(message) {
-    const feedback = document.getElementById('action-feedback');
-    const feedbackText = document.getElementById('feedback-text');
-
-    if (feedback && feedbackText) {
-        feedbackText.textContent = message;
-        feedback.style.display = 'flex';
-
-        setTimeout(() => {
-            feedback.style.display = 'none';
-        }, 3000);
-    }
-}
-
-// ===================================
-// 健康数据管理
-// ===================================
-async function loadHealthData() {
-    try {
-        const response = await fetch(`${API_BASE}/health/records`);
-        const data = await response.json();
-
-        if (data.records) {
-            state.healthRecords = data.records;
-            updateHealthDisplay(data.records);
-        }
-    } catch (error) {
-        console.error('加载健康数据失败:', error);
-    }
-}
-
-function updateHealthDisplay(records) {
-    if (!records || records.length === 0) {
-        return;
-    }
-
-    // 找到最近的各项记录
-    const latest = {
-        blood_pressure: records.find(r => r.record_type === 'blood_pressure'),
-        blood_sugar: records.find(r => r.record_type === 'blood_sugar'),
-        heart_rate: records.find(r => r.record_type === 'heart_rate')
-    };
-
-    if (latest.blood_pressure) {
-        document.getElementById('blood-pressure').textContent =
-            `${latest.blood_pressure.value} ${latest.blood_pressure.unit}`;
-    }
-
-    if (latest.blood_sugar) {
-        document.getElementById('blood-sugar').textContent =
-            `${latest.blood_sugar.value} ${latest.blood_sugar.unit}`;
-    }
-
-    if (latest.heart_rate) {
-        document.getElementById('heart-rate').textContent =
-            `${latest.heart_rate.value} ${latest.heart_rate.unit}`;
-    }
-}
-
-function showAddHealthRecordDialog() {
-    // 简化版：使用prompt
-    const recordType = prompt('请输入记录类型（血压/血糖/心率）：');
-    if (!recordType) return;
-
-    const value = prompt('请输入数值：');
-    if (!value) return;
-
-    addHealthRecord(recordType, value);
-}
-
-async function addHealthRecord(type, value) {
-    try {
-        const response = await fetch(`${API_BASE}/health/record`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                type: type,
-                value: value
-            })
-        });
-
-        const data = await response.json();
-
-        if (data.success) {
-            showNotification('成功', '健康记录已添加', 'success');
-            loadHealthData(); // 重新加载数据
-        } else {
-            showNotification('错误', data.message || '添加失败', 'error');
-        }
-    } catch (error) {
-        console.error('添加健康记录失败:', error);
-        showNotification('错误', '添加失败，请稍后重试', 'error');
-    }
-}
-
-// ===================================
-// 紧急求助
-// ===================================
-async function handleEmergency() {
-    if (!confirm('确定要触发紧急求助吗？')) {
-        return;
-    }
-
-    try {
-        const response = await fetch(`${API_BASE}/emergency/trigger`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' }
-        });
-
-        const data = await response.json();
-
-        showNotification('🆘 紧急求助', '已触发紧急求助程序，正在联系紧急联系人', 'emergency');
-
-        if (data.contacts && data.contacts.length > 0) {
-            updateEmergencyContacts(data.contacts);
-        }
-
-    } catch (error) {
-        console.error('紧急求助失败:', error);
-        showNotification('错误', '紧急求助遇到问题，请直接拨打紧急电话！', 'error');
-    }
-}
-
-async function loadEmergencyContacts() {
-    try {
-        const response = await fetch(`${API_BASE}/emergency/contacts`);
-        const data = await response.json();
-
-        if (data.contacts) {
-            updateEmergencyContacts(data.contacts);
-        }
-    } catch (error) {
-        console.error('加载紧急联系人失败:', error);
-    }
-}
-
-function updateEmergencyContacts(contacts) {
-    state.emergencyContacts = contacts;
-
-    const contactsList = document.getElementById('contacts-list');
-    if (!contactsList) return;
-
-    if (contacts.length === 0) {
-        contactsList.innerHTML = `
-            <div class="contact-item">
-                <span class="contact-name">暂无联系人</span>
-                <span class="contact-phone">请先添加</span>
-            </div>
-        `;
-        return;
-    }
-
-    contactsList.innerHTML = contacts.map(contact => `
-        <div class="contact-item">
-            <span class="contact-name">${contact.name} (${contact.relationship || '联系人'})</span>
-            <span class="contact-phone">${contact.phone}</span>
-        </div>
-    `).join('');
-}
-
-// ===================================
-// UI 辅助函数
-// ===================================
-function addUserMessage(text) {
-    const userMessage = document.getElementById('user-message');
-    const userText = document.getElementById('user-text');
-
-    if (userMessage && userText) {
-        userText.textContent = text;
-        userMessage.style.display = 'block';
-    }
-}
-
-function addAssistantMessage(text) {
-    const assistantMessage = document.getElementById('assistant-message');
-    const assistantText = document.getElementById('assistant-text');
-
-    if (assistantMessage && assistantText) {
-        assistantText.textContent = text;
-        assistantMessage.style.display = 'block';
-    }
-}
-
-function addWelcomeMessage() {
-    addAssistantMessage('爷爷/奶奶，您好！我是智护长伴。点击麦克风说话，我会帮助您。');
-}
-
 function addEventLog(event) {
     const eventList = document.getElementById('event-list');
     if (!eventList) return;
@@ -756,19 +262,19 @@ function addEventLog(event) {
     let eventText = '';
     switch (event.type) {
         case 'emergency_alert':
-            eventText = `🆘 ${event.data.message || '紧急警报'}`;
+            eventText = `${event.data.message || '紧急警报'}`;
             break;
         case 'care_reminder':
-            eventText = `💝 ${event.data.message || '关怀提醒'}`;
+            eventText = `${event.data.message || '关怀提醒'}`;
             break;
         case 'conversation':
-            eventText = `💬 对话: ${event.data.user_input || ''}`;
+            eventText = `对话: ${event.data.user_input || ''}`;
             break;
         case 'tool_executed':
-            eventText = `🔧 工具: ${event.data.tool}`;
+            eventText = `工具: ${event.data.tool}`;
             break;
         default:
-            eventText = `📌 ${event.type}`;
+            eventText = `${event.type}`;
     }
 
     eventItem.innerHTML = `
@@ -784,78 +290,24 @@ function addEventLog(event) {
     }
 }
 
-function updateVoiceButtonState(status) {
-    const voiceButton = document.getElementById('voice-button');
-    if (!voiceButton) return;
-
-    voiceButton.classList.remove('recording');
-
-    switch (status) {
-        case 'recording':
-            voiceButton.classList.add('recording');
-            voiceButton.querySelector('.voice-text').textContent = '录音中...';
-            break;
-        case 'processing':
-            voiceButton.querySelector('.voice-text').textContent = '处理中...';
-            break;
-        default:
-            voiceButton.querySelector('.voice-text').textContent = '点击说话';
-    }
-}
-
+// ===================================
+// 状态更新
+// ===================================
 function updateStatus(component, status) {
-    const statusMap = {
-        camera: {
-            elementId: 'camera-status',
-            statusMap: {
-                'online': '正常',
-                'active': '活跃',
-                'danger': '异常',
-                'offline': '离线'
-            }
-        },
-        mic: {
-            elementId: 'mic-status',
-            statusMap: {
-                'idle': '待机',
-                'listening': '聆听中',
-                'processing': '处理中',
-                'error': '错误'
-            }
-        },
-        ai: {
-            elementId: 'ai-status',
-            statusMap: {
-                'online': '在线',
-                'speaking': '播放中',
-                'processing': '思考中',
-                'offline': '离线'
-            }
-        },
-        system: {
-            elementId: null, // 系统状态没有单独的显示
-            statusMap: {}
-        }
+    const map = {
+        mic: { id: 'mic-status', labels: { idle: '监听中', listening: '聆听中', processing: '处理中', error: '错误' } },
+        ai:  { id: 'ai-status',  labels: { online: '在线', speaking: '播放中', processing: '思考中', offline: '离线' } }
     };
-
-    const config = statusMap[component];
-    if (!config) return;
-
-    const statusText = config.statusMap[status];
-    if (!statusText) return;
-
-    if (config.elementId) {
-        const element = document.getElementById(config.elementId);
-        if (element) {
-            element.textContent = statusText;
-        }
-    }
+    const cfg = map[component];
+    if (!cfg) return;
+    const label = cfg.labels[status];
+    if (label) setText(cfg.id, label);
 }
 
+// ===================================
+// 通知
+// ===================================
 function showNotification(title, message, type = 'info') {
-    console.log(`[${type}] ${title}: ${message}`);
-
-    // 使用自定义通知或浏览器通知
     if ('Notification' in window && Notification.permission === 'default') {
         Notification.requestPermission();
     }
@@ -901,6 +353,246 @@ function speakText(text) {
     }
 }
 
+// ===================================
+// 智能家居控制
+// ===================================
+function handleSmartHomeControl(event) {
+    const button = event.currentTarget;
+    const device = button.dataset.device;
+    const location = button.dataset.location;
+
+    button.classList.toggle('active');
+
+    const statusElement = button.querySelector('.control-status');
+    let newStatus = '开';
+    let action = '打开';
+
+    if (button.classList.contains('active')) {
+        newStatus = '开';
+        action = '打开';
+    } else {
+        newStatus = '关';
+        action = '关闭';
+    }
+
+    if (device === 'light') {
+        statusElement.textContent = newStatus;
+        showActionFeedback(`${action}了${location}的灯`);
+    } else if (device === 'ac') {
+        statusElement.textContent = '26°C';
+        showActionFeedback(`空调已调至26度`);
+    } else if (device === 'curtain') {
+        statusElement.textContent = newStatus;
+        showActionFeedback(`${action}了窗帘`);
+    } else if (device === 'tv') {
+        statusElement.textContent = newStatus;
+        showActionFeedback(`${action}了电视`);
+    } else if (device === 'music') {
+        statusElement.textContent = newStatus;
+        showActionFeedback(`${action}了音乐`);
+    }
+
+    sendDeviceControl(device, location, action);
+}
+
+async function sendDeviceControl(device, location, action) {
+    try {
+        await fetch(`${API_BASE}/smart-home/control`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ device, location, action })
+        });
+    } catch (error) {
+        console.error('发送设备控制失败:', error);
+    }
+}
+
+function showActionFeedback(message) {
+    const feedback = document.getElementById('action-feedback');
+    const feedbackText = document.getElementById('feedback-text');
+
+    if (feedback && feedbackText) {
+        feedbackText.textContent = message;
+        feedback.style.display = 'flex';
+        setTimeout(() => { feedback.style.display = 'none'; }, 3000);
+    }
+}
+
+// ===================================
+// 设备状态检测
+// ===================================
+async function loadDeviceStatus() {
+    try {
+        const resp = await fetch(`${API_BASE}/devices/status`);
+        const { devices } = await resp.json();
+
+        // 摄像头
+        const cam = devices.camera || {};
+        setText('camera-status', cam.available ? '正常' : '不可用');
+        setCardState('camera-status', cam.available);
+
+        // 麦克风
+        const mic = devices.microphone || {};
+        setText('mic-status', mic.available ? '监听中' : '不可用');
+        setCardState('mic-status', mic.available);
+
+        // TTS
+        const tts = devices.tts || {};
+        setText('tts-status', tts.available ? '正常' : '不可用');
+        setCardState('tts-status', tts.available);
+
+        // ASR
+        const asr = devices.asr || {};
+        setText('asr-status', asr.available ? '正常' : '不可用');
+        setCardState('asr-status', asr.available);
+
+        // LLM
+        const llm = devices.llm || {};
+        setText('ai-status', llm.available ? '在线' : '不可用');
+        setCardState('ai-status', llm.available);
+
+    } catch (error) {
+        console.error('设备状态检测失败:', error);
+        ['camera-status', 'mic-status', 'tts-status', 'asr-status', 'ai-status'].forEach(id => {
+            setText(id, '检测失败');
+        });
+    }
+}
+
+function setText(id, text) {
+    const el = document.getElementById(id);
+    if (el) el.textContent = text;
+}
+
+function setCardState(id, ok) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    const card = el.closest('.status-card');
+    if (card) card.classList.toggle('device-ok', ok);
+}
+
+// ===================================
+// 健康数据管理
+// ===================================
+async function loadHealthData() {
+    try {
+        const response = await fetch(`${API_BASE}/health/records`);
+        const data = await response.json();
+        if (data.records) {
+            state.healthRecords = data.records;
+            updateHealthDisplay(data.records);
+        }
+    } catch (error) {
+        console.error('加载健康数据失败:', error);
+    }
+}
+
+function updateHealthDisplay(records) {
+    if (!records || records.length === 0) return;
+
+    const latest = {
+        blood_pressure: records.find(r => r.record_type === 'blood_pressure'),
+        blood_sugar: records.find(r => r.record_type === 'blood_sugar'),
+        heart_rate: records.find(r => r.record_type === 'heart_rate')
+    };
+
+    if (latest.blood_pressure) {
+        document.getElementById('blood-pressure').textContent =
+            `${latest.blood_pressure.value} ${latest.blood_pressure.unit}`;
+    }
+    if (latest.blood_sugar) {
+        document.getElementById('blood-sugar').textContent =
+            `${latest.blood_sugar.value} ${latest.blood_sugar.unit}`;
+    }
+    if (latest.heart_rate) {
+        document.getElementById('heart-rate').textContent =
+            `${latest.heart_rate.value} ${latest.heart_rate.unit}`;
+    }
+}
+
+function showAddHealthRecordDialog() {
+    const recordType = prompt('请输入记录类型（血压/血糖/心率）：');
+    if (!recordType) return;
+    const value = prompt('请输入数值：');
+    if (!value) return;
+    addHealthRecord(recordType, value);
+}
+
+async function addHealthRecord(type, value) {
+    try {
+        const response = await fetch(`${API_BASE}/health/record`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ type, value })
+        });
+        const data = await response.json();
+        if (data.success) {
+            showNotification('成功', '健康记录已添加', 'success');
+            loadHealthData();
+        } else {
+            showNotification('错误', data.message || '添加失败', 'error');
+        }
+    } catch (error) {
+        showNotification('错误', '添加失败，请稍后重试', 'error');
+    }
+}
+
+// ===================================
+// 紧急求助
+// ===================================
+async function handleEmergency() {
+    if (!confirm('确定要触发紧急求助吗？')) return;
+
+    try {
+        const response = await fetch(`${API_BASE}/emergency/trigger`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' }
+        });
+        const data = await response.json();
+        showNotification('紧急求助', '已触发紧急求助程序', 'emergency');
+        if (data.contacts && data.contacts.length > 0) {
+            updateEmergencyContacts(data.contacts);
+        }
+    } catch (error) {
+        showNotification('错误', '紧急求助遇到问题，请直接拨打紧急电话！', 'error');
+    }
+}
+
+async function loadEmergencyContacts() {
+    try {
+        const response = await fetch(`${API_BASE}/emergency/contacts`);
+        const data = await response.json();
+        if (data.contacts) updateEmergencyContacts(data.contacts);
+    } catch (error) {
+        console.error('加载紧急联系人失败:', error);
+    }
+}
+
+function updateEmergencyContacts(contacts) {
+    state.emergencyContacts = contacts;
+    const contactsList = document.getElementById('contacts-list');
+    if (!contactsList) return;
+
+    if (contacts.length === 0) {
+        contactsList.innerHTML = `
+            <div class="contact-item">
+                <span class="contact-name">暂无联系人</span>
+                <span class="contact-phone">请先添加</span>
+            </div>`;
+        return;
+    }
+
+    contactsList.innerHTML = contacts.map(contact => `
+        <div class="contact-item">
+            <span class="contact-name">${contact.name} (${contact.relationship || '联系人'})</span>
+            <span class="contact-phone">${contact.phone}</span>
+        </div>
+    `).join('');
+}
+
+// ===================================
+// 智能家居同步
+// ===================================
 function syncSmartHomeCardByTool(tool, userInput, args) {
     if (!tool) return;
 
@@ -985,13 +677,9 @@ function setControlButtonState(button, isOn, statusText) {
     if (statusEl && statusText) statusEl.textContent = statusText;
 }
 
-function enablePlayButton(enabled) {
-    const playButton = document.getElementById('play-button');
-    if (!playButton) return;
-    playButton.disabled = !enabled;
-    playButton.setAttribute('aria-disabled', String(!enabled));
-}
-
+// ===================================
+// Toast
+// ===================================
 function showToast(message, type = 'info') {
     const host = document.getElementById('toast-host');
     if (!host) return;
@@ -1001,64 +689,22 @@ function showToast(message, type = 'info') {
     el.textContent = message;
     host.appendChild(el);
 
-    requestAnimationFrame(() => {
-        el.classList.add('toast-in');
-    });
+    requestAnimationFrame(() => { el.classList.add('toast-in'); });
 
     setTimeout(() => {
         el.classList.remove('toast-in');
         el.classList.add('toast-out');
-        setTimeout(() => {
-            try { host.removeChild(el); } catch {}
-        }, 250);
+        setTimeout(() => { try { host.removeChild(el); } catch {} }, 250);
     }, 2800);
 }
-
-async function checkSystemHealth() {
-    try {
-        const response = await fetch(`${API_BASE}/health`);
-        const data = await response.json();
-
-        if (data.status === 'healthy') {
-            console.log('✅ 系统健康');
-        } else {
-            console.warn('⚠️ 系统状态异常');
-        }
-
-        return data.status === 'healthy';
-    } catch (error) {
-        console.error('❌ 健康检查失败:', error);
-        return false;
-    }
-}
-
-// ===================================
-// 键盘快捷键
-// ===================================
-document.addEventListener('keydown', (e) => {
-    // 空格键开始/停止录音
-    if (e.code === 'Space' && !e.repeat) {
-        e.preventDefault();
-        if (!state.isRecording) {
-            startRecording();
-        }
-    }
-});
-
-document.addEventListener('keyup', (e) => {
-    if (e.code === 'Space') {
-        e.preventDefault();
-        stopRecording();
-    }
-});
 
 // ===================================
 // 错误处理
 // ===================================
 window.addEventListener('error', (e) => {
-    console.error('发生错误:', e.error);
+    console.error('Global error:', e.error);
 });
 
 window.addEventListener('unhandledrejection', (e) => {
-    console.error('未处理的Promise错误:', e.reason);
+    console.error('Unhandled promise:', e.reason);
 });

@@ -67,9 +67,9 @@ def run(mode: str = "web", use_mock: bool = False, enable_yolo: bool = False):
 
                 from algorithm.aslive_api import server as web_server
                 web_server.set_ui_queue(runtime.ui_queue)
-                print("✓ 事件总线运行时已启动")
+                print("[OK] 事件总线运行时已启动")
             except Exception as e:
-                print(f"⚠ 事件总线运行时启动失败: {e}")
+                print(f"[WARN] 事件总线运行时启动失败: {e}")
             return run_web_server()
         elif mode == "cli":
             return run_cli_interface()

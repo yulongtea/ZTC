@@ -27,21 +27,35 @@
                     <span class="status-icon">📹</span>
                     <div class="status-info">
                         <div class="status-label">摄像头</div>
-                        <div class="status-value" id="camera-status">正常</div>
+                        <div class="status-value" id="camera-status">检测中...</div>
                     </div>
                 </div>
                 <div class="status-card">
                     <span class="status-icon">🎤</span>
                     <div class="status-info">
                         <div class="status-label">麦克风</div>
-                        <div class="status-value" id="mic-status">待机</div>
+                        <div class="status-value" id="mic-status">检测中...</div>
+                    </div>
+                </div>
+                <div class="status-card">
+                    <span class="status-icon">🔊</span>
+                    <div class="status-info">
+                        <div class="status-label">语音合成</div>
+                        <div class="status-value" id="tts-status">检测中...</div>
+                    </div>
+                </div>
+                <div class="status-card">
+                    <span class="status-icon">🎧</span>
+                    <div class="status-info">
+                        <div class="status-label">语音识别</div>
+                        <div class="status-value" id="asr-status">检测中...</div>
                     </div>
                 </div>
                 <div class="status-card">
                     <span class="status-icon">🧠</span>
                     <div class="status-info">
                         <div class="status-label">AI助手</div>
-                        <div class="status-value" id="ai-status">在线</div>
+                        <div class="status-value" id="ai-status">检测中...</div>
                     </div>
                 </div>
             </div>
@@ -59,27 +73,9 @@
 
         <!-- 语音交互界面 -->
         <section class="panel voice-panel">
-            <h2>🗣️ 语音交互</h2>
-            <div class="voice-controls">
-                <button class="voice-button" id="voice-button">
-                    <span class="voice-icon">🎤</span>
-                    <span class="voice-text">点击说话</span>
-                </button>
-            </div>
-
-            <div class="conversation">
-                <div class="user-message" id="user-message" style="display: none;">
-                    <div class="message-label">您说：</div>
-                    <div class="message-content" id="user-text"></div>
-                </div>
-
-                <div class="assistant-message" id="assistant-message" style="display: none;">
-                    <div class="message-label">助手：</div>
-                    <div class="message-content" id="assistant-text"></div>
-                    <button class="play-button" id="play-button">
-                        <span>🔊</span> 播放语音
-                    </button>
-                </div>
+            <h2>🗣️ 语音交互 <span class="voice-hint">（请直接说话，自动识别）</span></h2>
+            <div class="conversation" id="conversation-container">
+                <!-- 对话消息会通过 SSE 事件动态追加到这里 -->
             </div>
         </section>
 

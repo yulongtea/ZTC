@@ -3,7 +3,9 @@ Agent Pipeline - 主控智能体
 实现三级路由：生死线(高危) > 行为关怀(中优) > 自然对话(常规)
 """
 import time
-from typing import Optional
+import base64
+import threading
+from typing import Optional, Tuple
 import os
 import uuid
 from pathlib import Path
@@ -101,11 +103,11 @@ class AgentPipeline(EventConsumer):
 
     实现三级路由：
     - 路由0（生死线）：高危事件 → 规则引擎 → 短路LLM直接报警
-    - 路由1（行为关怀）：久坐/喝水 → 隐式Prompt → Qwen生成关怀语
+    - 路由1（行为关怀）：久坐/喝水 → 预设模板消息（不调用LLM，不阻塞语音事件）
     - 路由2（自然对话）：语音输入 → RAG检索 → ContextBuilder → Qwen对话 → 工具调用
     """
 
-    def __init__(self, event_bus, ui_queue=None, name="AgentPipeline"):
+    def __init__(self, event_bus, ui_queue=None, tts_playing=None, name="AgentPipeline"):
         super().__init__(event_bus, name)
         self.rule_engine = RuleEngine()
         self.context_builder = ContextBuilder()
@@ -115,9 +117,10 @@ class AgentPipeline(EventConsumer):
         self.db = None
         self.session_id = "default_session"
         self.ui_queue = ui_queue
+        self.tts_playing = tts_playing  # multiprocessing.Event for AEC
         self.embedder = None
         self.tts = None
-        self.static_audio_dir = Path(__file__).parent.parent / "aslive_api" / "static" / "generated_audio"
+        self._last_care_time = 0  # 关怀事件冷却时间戳
 
     def initialize(self):
         """初始化资源"""
@@ -148,7 +151,6 @@ class AgentPipeline(EventConsumer):
             tts = KokoroTTS()
             if tts.available():
                 self.tts = tts
-                self.static_audio_dir.mkdir(parents=True, exist_ok=True)
                 print(f"[{self.name}] TTS enabled")
             else:
                 print(f"[{self.name}] TTS disabled (model missing)")
@@ -166,8 +168,37 @@ class AgentPipeline(EventConsumer):
         except Exception:
             pass
 
+    def _start_tts_aec(self, text: str):
+        """通知 AEC：TTS 即将播放，估算时长后延迟释放。"""
+        if not self.tts_playing:
+            return
+        self.tts_playing.set()
+        # 中文 TTS 约 4 字/秒，最低 1 秒，加 0.5s 缓冲
+        duration = max(1.0, len(text) / 4.0) + 0.5
+        def _release():
+            time.sleep(duration)
+            self.tts_playing.clear()
+        threading.Thread(target=_release, daemon=True).start()
+
     def _maybe_tts(self, text: str) -> Optional[str]:
-        return None
+        """
+        TTS 合成 → base64 编码返回，不写磁盘。
+        同时启动 AEC 回声消除计时。
+        """
+        if not self.tts or not text:
+            return None
+        try:
+            wav_bytes = self.tts.synthesize(text)
+            if wav_bytes is None:
+                return None
+            audio_b64 = base64.b64encode(wav_bytes).decode('ascii')
+            print(f"[{self.name}] TTS synthesized ({len(wav_bytes)} bytes)")
+            # 启动 AEC
+            self._start_tts_aec(text)
+            return audio_b64
+        except Exception as e:
+            print(f"[{self.name}] TTS error: {e}")
+            return None
 
     def handle_event(self, event: EventPacket):
         """
@@ -210,7 +241,7 @@ class AgentPipeline(EventConsumer):
         audio_url = self._maybe_tts(response.get("message", ""))
         self._emit_ui_event({
             'type': 'emergency_alert',
-            'data': {**response, 'audio_url': audio_url}
+            'data': {**response, 'audio_b64': audio_url}
         })
 
         # 记录到数据库
@@ -224,62 +255,42 @@ class AgentPipeline(EventConsumer):
 
     def _handle_care_event(self, event: EventPacket):
         """
-        路由1：行为关怀事件 - 隐式Prompt生成关怀语
+        路由1：行为关怀事件 - 使用预设模板消息（不调用LLM，不阻塞语音事件）
 
         Args:
             event: 关怀事件包
         """
+        # 冷却：至少间隔 120 秒才发一次关怀提醒
+        now = time.time()
+        if now - self._last_care_time < 120:
+            print(f"[{self.name}] Care event throttled (cooldown)")
+            return
+
         print(f"[{self.name}] CARE EVENT: {event.data}")
+        self._last_care_time = now
 
         action = event.data.get('action')
         duration = event.data.get('duration_minutes', 0)
 
-        # 构建隐式提示
+        # 预设模板消息（不调用LLM，即时响应）
         if action == 'sitting_too_long':
-            situation = f"摄像头检测到老人已连续静坐超过{duration}分钟"
-            prompt = self.context_builder.build_care_prompt(situation)
-
-            # 生成关怀语
-            response_text = self.brain.respond([
-                {"role": "system", "content": self.context_builder.system_prompt},
-                {"role": "user", "content": prompt}
-            ])
-            if not isinstance(response_text, str):
-                response_text = "".join(list(response_text))
-
-            audio_url = self._maybe_tts(response_text)
-            self._emit_ui_event({
-                'type': 'care_reminder',
-                'data': {
-                    'action': action,
-                    'duration_minutes': duration,
-                    'message': response_text,
-                    'audio_url': audio_url
-                }
-            })
-
-            print(f"[{self.name}] Care reminder sent: {response_text}")
-
+            response_text = f"爷爷/奶奶，您已经连续静坐{duration}分钟了，起来活动一下吧，做做伸展运动对身体好哦！"
         elif action == 'need_drink':
-            situation = "摄像头检测到老人可能需要喝水（手腕靠近面部）"
-            prompt = self.context_builder.build_care_prompt(situation)
+            response_text = "爷爷/奶奶，记得喝杯水哦，保持充足的水分对身体很重要的！"
+        else:
+            response_text = "爷爷/奶奶，注意休息哦，随时可以叫我帮忙。"
 
-            response_text = self.brain.respond([
-                {"role": "system", "content": self.context_builder.system_prompt},
-                {"role": "user", "content": prompt}
-            ])
-            if not isinstance(response_text, str):
-                response_text = "".join(list(response_text))
+        # 不在后端做TTS，交给前端 speechSynthesis 播放（避免阻塞）
+        self._emit_ui_event({
+            'type': 'care_reminder',
+            'data': {
+                'action': action,
+                'duration_minutes': duration,
+                'message': response_text,
+            }
+        })
 
-            audio_url = self._maybe_tts(response_text)
-            self._emit_ui_event({
-                'type': 'care_reminder',
-                'data': {
-                    'action': action,
-                    'message': response_text,
-                    'audio_url': audio_url
-                }
-            })
+        print(f"[{self.name}] Care reminder sent: {response_text}")
 
     def _handle_conversation(self, event: EventPacket):
         """
@@ -338,14 +349,14 @@ class AgentPipeline(EventConsumer):
                         embedding = None
                 self.db.add_conversation('assistant', final_response, self.session_id, embedding=embedding)
 
-            audio_url = self._maybe_tts(final_response)
+            audio_b64 = self._maybe_tts(final_response)
             self._emit_ui_event({
                 'type': 'conversation',
                 'data': {
                     'user_input': user_text,
                     'response': final_response,
                     'tool_used': tool_info['tool'],
-                    'audio_url': audio_url
+                    'audio_b64': audio_b64
                 }
             })
             return
@@ -405,14 +416,14 @@ class AgentPipeline(EventConsumer):
                     embedding = None
             self.db.add_conversation('assistant', final_response, self.session_id, embedding=embedding)
 
-        audio_url = self._maybe_tts(final_response)
+        audio_b64 = self._maybe_tts(final_response)
         self._emit_ui_event({
             'type': 'conversation',
             'data': {
                 'user_input': user_text,
                 'response': final_response,
                 'tool_used': tool_info['tool'] if tool_info else None,
-                'audio_url': audio_url
+                'audio_b64': audio_b64
             }
         })
 

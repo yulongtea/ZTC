@@ -1,6 +1,7 @@
 *.md
-!READEME.md
+# !READEME.md
 /models/*
-!models/README.md
+# !models/README.md
 .claude/
 docs/
+*.wav

@@ -1,5 +1,5 @@
 import multiprocessing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 from .event_bus import EventBus
@@ -9,13 +9,18 @@ from .event_bus import EventBus
 class EventRuntime:
     event_bus: EventBus
     ui_queue: multiprocessing.Queue
+    tts_playing: multiprocessing.Event = field(default_factory=multiprocessing.Event)
     video_pipeline: Optional[object] = None
     audio_pipeline: Optional[object] = None
     agent_pipeline: Optional[object] = None
 
     @classmethod
     def create(cls) -> "EventRuntime":
-        return cls(event_bus=EventBus(), ui_queue=multiprocessing.Queue())
+        return cls(
+            event_bus=EventBus(),
+            ui_queue=multiprocessing.Queue(),
+            tts_playing=multiprocessing.Event(),
+        )
 
     def start(
         self,
@@ -30,7 +35,17 @@ class EventRuntime:
 
         self.video_pipeline = MockVideoPipeline(self.event_bus) if use_mock_video else VideoPipeline(self.event_bus, fps=fps, video_source=video_source)
         self.audio_pipeline = MockAudioPipeline(self.event_bus) if use_mock_audio else AudioPipeline(self.event_bus, use_mock=False)
-        self.agent_pipeline = AgentPipeline(self.event_bus, ui_queue=self.ui_queue)
+
+        # 将 AEC 事件注入到 AudioPipeline
+        if hasattr(self.audio_pipeline, '_tts_playing'):
+            self.audio_pipeline._tts_playing = self.tts_playing
+
+        # 将 AEC 事件传给 AgentPipeline，使其在 TTS 前后通知
+        self.agent_pipeline = AgentPipeline(
+            self.event_bus,
+            ui_queue=self.ui_queue,
+            tts_playing=self.tts_playing,
+        )
 
         self.video_pipeline.start()
         self.audio_pipeline.start()
@@ -44,4 +59,3 @@ class EventRuntime:
                 p.stop()
             except Exception:
                 pass
-
