@@ -1,6 +1,6 @@
 // ===================================
 // 智护长伴 - 完整应用逻辑
-// v2.2: 去掉点击说话按钮，纯后端语音识别 + SSE 事件驱动
+// v2.3: 修复 SSE 可靠性、音频播放、设备状态
 // ===================================
 
 // API 配置
@@ -14,7 +14,8 @@ const state = {
     lastAssistantText: null,
     healthRecords: [],
     emergencyContacts: [],
-    isSpeaking: false
+    isSpeaking: false,
+    audioUnlocked: false   // 浏览器音频上下文是否已解锁
 };
 
 // ===================================
@@ -22,6 +23,7 @@ const state = {
 // ===================================
 document.addEventListener('DOMContentLoaded', () => {
     console.log('智护长伴启动...');
+    unlockAudioOnInteraction();
     loadDeviceStatus();
     initSSEConnection();
     loadHealthData();
@@ -30,9 +32,40 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 // ===================================
+// 浏览器音频解锁（解决 autoplay 限制）
+// ===================================
+function unlockAudioOnInteraction() {
+    if (state.audioUnlocked) return;
+
+    function unlock() {
+        // 创建一个静音 Audio 并播放，解锁浏览器音频上下文
+        try {
+            const silent = new Audio('data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=');
+            silent.play().then(() => {
+                state.audioUnlocked = true;
+                console.log('Audio context unlocked');
+            }).catch(() => {});
+        } catch {}
+        document.removeEventListener('click', unlock);
+        document.removeEventListener('touchstart', unlock);
+        document.removeEventListener('keydown', unlock);
+    }
+
+    document.addEventListener('click', unlock);
+    document.addEventListener('touchstart', unlock);
+    document.addEventListener('keydown', unlock);
+}
+
+// ===================================
 // SSE 连接 - 实时事件推送（唯一数据通道）
 // ===================================
 function initSSEConnection() {
+    // 关闭旧连接
+    if (state.sseConnection) {
+        try { state.sseConnection.close(); } catch {}
+        state.sseConnection = null;
+    }
+
     try {
         const eventSource = new EventSource(`${API_BASE}/events/stream`);
 
@@ -52,20 +85,23 @@ function initSSEConnection() {
             }
         };
 
-        eventSource.onerror = () => {
-            console.error('SSE连接错误，5秒后重连');
+        eventSource.onerror = (e) => {
+            console.warn('SSE连接错误，5秒后重连');
+            // 关闭当前连接
+            try { eventSource.close(); } catch {}
+            state.sseConnection = null;
             setTimeout(initSSEConnection, 5000);
         };
 
         state.sseConnection = eventSource;
     } catch (error) {
         console.error('SSE初始化失败:', error);
-        setInterval(pollEvents, 5000);
+        setTimeout(pollEvents, 5000);
     }
 }
 
 function handleServerEvent(event) {
-    console.log('收到服务器事件:', event);
+    console.log('收到服务器事件:', event.type, event.data || '');
 
     switch (event.type) {
         case 'emergency_alert':
@@ -126,6 +162,7 @@ function handleCareReminder(data) {
     showNotification('关怀提醒', data.message || '该起来活动活动了', 'info');
     appendAssistantMessage(data.message);
 
+    // 优先使用后端 TTS 音频，否则使用浏览器 speechSynthesis
     if (data.audio_b64) {
         playBase64Audio(data.audio_b64);
     } else if (data.message) {
@@ -144,7 +181,7 @@ function handleConversationEvent(data) {
         appendAssistantMessage(data.response);
     }
 
-    // TTS 音频直传 base64，自动播放
+    // TTS 音频播放：优先后端 TTS，否则浏览器 speechSynthesis
     if (data.audio_b64) {
         playBase64Audio(data.audio_b64);
     } else if (data.response) {
@@ -231,16 +268,32 @@ function playBase64Audio(b64) {
             updateStatus('ai', 'online');
             URL.revokeObjectURL(url);
         };
-        audio.onerror = () => {
+        audio.onerror = (e) => {
+            console.error('Audio playback error, falling back to speechSynthesis');
             state.isSpeaking = false;
             updateStatus('ai', 'online');
             URL.revokeObjectURL(url);
+            // 回退到浏览器 TTS
+            if (state.lastAssistantText) {
+                speakText(state.lastAssistantText);
+            }
         };
-        audio.play().catch(() => {});
+        audio.play().catch((err) => {
+            console.warn('Autoplay blocked, falling back to speechSynthesis:', err.name);
+            state.isSpeaking = false;
+            updateStatus('ai', 'online');
+            URL.revokeObjectURL(url);
+            if (state.lastAssistantText) {
+                speakText(state.lastAssistantText);
+            }
+        });
     } catch (error) {
-        console.error('Audio play error:', error);
+        console.error('Audio decode error:', error);
         state.isSpeaking = false;
         updateStatus('ai', 'online');
+        if (state.lastAssistantText) {
+            speakText(state.lastAssistantText);
+        }
     }
 }
 
@@ -419,11 +472,34 @@ function showActionFeedback(message) {
 }
 
 // ===================================
-// 设备状态检测
+// 设备状态检测（带超时）
 // ===================================
 async function loadDeviceStatus() {
+    const timeoutMs = 8000;
+    let settled = false;
+
+    // 超时保底：如果 API 太慢，将 "检测中..." 改为 "加载中..."
+    const fallbackTimer = setTimeout(() => {
+        if (!settled) {
+            ['camera-status', 'mic-status', 'tts-status', 'asr-status', 'ai-status'].forEach(id => {
+                const el = document.getElementById(id);
+                if (el && el.textContent.includes('检测中')) {
+                    el.textContent = '加载中...';
+                }
+            });
+        }
+    }, 5000);
+
     try {
-        const resp = await fetch(`${API_BASE}/devices/status`);
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+
+        const resp = await fetch(`${API_BASE}/devices/status`, { signal: controller.signal });
+        clearTimeout(timeoutId);
+
+        settled = true;
+        clearTimeout(fallbackTimer);
+
         const { devices } = await resp.json();
 
         // 摄像头
@@ -452,6 +528,8 @@ async function loadDeviceStatus() {
         setCardState('ai-status', llm.available);
 
     } catch (error) {
+        settled = true;
+        clearTimeout(fallbackTimer);
         console.error('设备状态检测失败:', error);
         ['camera-status', 'mic-status', 'tts-status', 'asr-status', 'ai-status'].forEach(id => {
             setText(id, '检测失败');
@@ -655,8 +733,8 @@ function inferLocation(text) {
 
 function inferAction(text) {
     if (!text) return null;
-    if (text.includes('关闭') || text.includes('关掉')) return '关闭';
-    if (text.includes('打开') || text.includes('开启')) return '打开';
+    if (text.includes('关闭') || text.includes('关掉') || text.includes('关灯')) return '关闭';
+    if (text.includes('打开') || text.includes('开启') || text.includes('开灯')) return '打开';
     return null;
 }
 
