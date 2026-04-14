@@ -1,0 +1,6 @@
+.md
+!READEME.md
+/models/*
+!models/README.md
+.claude/
+docs/

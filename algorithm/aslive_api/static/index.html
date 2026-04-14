@@ -1,0 +1,183 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>智护长伴 - 老人健康看护助手</title>
+    <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+    <div class="container">
+        <!-- 头部 -->
+        <header class="header">
+            <h1>🏠 智护长伴</h1>
+            <p class="subtitle">老人健康看护助手</p>
+            <div class="status-indicator">
+                <span class="status-dot online"></span>
+                <span class="status-text">系统在线</span>
+            </div>
+        </header>
+
+        <!-- 实时事件监控面板 -->
+        <section class="panel monitor-panel">
+            <h2>📺 实时监控</h2>
+            <div class="status-grid">
+                <div class="status-card">
+                    <span class="status-icon">📹</span>
+                    <div class="status-info">
+                        <div class="status-label">摄像头</div>
+                        <div class="status-value" id="camera-status">正常</div>
+                    </div>
+                </div>
+                <div class="status-card">
+                    <span class="status-icon">🎤</span>
+                    <div class="status-info">
+                        <div class="status-label">麦克风</div>
+                        <div class="status-value" id="mic-status">待机</div>
+                    </div>
+                </div>
+                <div class="status-card">
+                    <span class="status-icon">🧠</span>
+                    <div class="status-info">
+                        <div class="status-label">AI助手</div>
+                        <div class="status-value" id="ai-status">在线</div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="event-log">
+                <h3>最近事件</h3>
+                <div class="event-list" id="event-list">
+                    <div class="event-item">
+                        <span class="event-time">--:--</span>
+                        <span class="event-text">系统启动中...</span>
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 语音交互界面 -->
+        <section class="panel voice-panel">
+            <h2>🗣️ 语音交互</h2>
+            <div class="voice-controls">
+                <button class="voice-button" id="voice-button">
+                    <span class="voice-icon">🎤</span>
+                    <span class="voice-text">点击说话</span>
+                </button>
+            </div>
+
+            <div class="conversation">
+                <div class="user-message" id="user-message" style="display: none;">
+                    <div class="message-label">您说：</div>
+                    <div class="message-content" id="user-text"></div>
+                </div>
+
+                <div class="assistant-message" id="assistant-message" style="display: none;">
+                    <div class="message-label">助手：</div>
+                    <div class="message-content" id="assistant-text"></div>
+                    <button class="play-button" id="play-button">
+                        <span>🔊</span> 播放语音
+                    </button>
+                </div>
+            </div>
+        </section>
+
+        <!-- 智能家居控制 -->
+        <section class="panel smart-home-panel">
+            <h2>🏠 智能家居</h2>
+            <div class="control-grid">
+                <button class="control-button" data-device="light" data-location="客厅">
+                    <span class="control-icon">💡</span>
+                    <span class="control-text">客厅灯</span>
+                    <span class="control-status">关</span>
+                </button>
+
+                <button class="control-button" data-device="light" data-location="卧室">
+                    <span class="control-icon">💡</span>
+                    <span class="control-text">卧室灯</span>
+                    <span class="control-status">关</span>
+                </button>
+
+                <button class="control-button" data-device="ac">
+                    <span class="control-icon">❄️</span>
+                    <span class="control-text">空调</span>
+                    <span class="control-status">26°C</span>
+                </button>
+
+                <button class="control-button" data-device="curtain">
+                    <span class="control-icon">🪟</span>
+                    <span class="control-text">窗帘</span>
+                    <span class="control-status">关</span>
+                </button>
+
+                <button class="control-button" data-device="tv">
+                    <span class="control-icon">📺</span>
+                    <span class="control-text">电视</span>
+                    <span class="control-status">关</span>
+                </button>
+
+                <button class="control-button" data-device="music">
+                    <span class="control-icon">🎵</span>
+                    <span class="control-text">音乐</span>
+                    <span class="control-status">关</span>
+                </button>
+            </div>
+
+            <div class="action-feedback" id="action-feedback" style="display: none;">
+                <span class="feedback-icon">✅</span>
+                <span class="feedback-text" id="feedback-text"></span>
+            </div>
+        </section>
+
+        <!-- 健康数据面板 -->
+        <section class="panel health-panel">
+            <h2>💊 健康数据</h2>
+            <div class="health-summary">
+                <div class="health-item">
+                    <span class="health-label">最近血压</span>
+                    <span class="health-value" id="blood-pressure">--/-- mmHg</span>
+                </div>
+                <div class="health-item">
+                    <span class="health-label">最近血糖</span>
+                    <span class="health-value" id="blood-sugar">-- mmol/L</span>
+                </div>
+                <div class="health-item">
+                    <span class="health-label">最近心率</span>
+                    <span class="health-value" id="heart-rate">-- bpm</span>
+                </div>
+            </div>
+
+            <button class="add-record-button" id="add-record-button">
+                <span>➕</span> 添加健康记录
+            </button>
+
+            <div class="health-records" id="health-records" style="display: none;">
+                <h4>历史记录</h4>
+                <div class="records-list" id="records-list"></div>
+            </div>
+        </section>
+
+        <!-- 紧急求助 -->
+        <section class="panel emergency-panel">
+            <button class="emergency-button" id="emergency-button">
+                <span>🆘</span>
+                <span>紧急求助</span>
+            </button>
+            <div class="emergency-contacts" id="emergency-contacts">
+                <h4>紧急联系人</h4>
+                <div class="contacts-list" id="contacts-list">
+                    <div class="contact-item">
+                        <span class="contact-name">暂无联系人</span>
+                        <span class="contact-phone">请先添加</span>
+                    </div>
+                </div>
+            </div>
+        </section>
+    </div>
+
+    <div class="toast-host" id="toast-host" aria-live="polite" aria-relevant="additions"></div>
+
+    <script src="/static/app.js"></script>
+</body>
+</html>

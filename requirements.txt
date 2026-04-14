@@ -1,0 +1,12 @@
+fastapi==0.115.0
+uvicorn[standard]==0.30.0
+pydantic==2.5.0
+onnxruntime==1.23.2
+opencv-python-headless==4.9.0.80
+numpy==1.26.4
+SQLAlchemy==2.0.27
+funasr-onnx==0.4.1
+sounddevice==0.5.2
+tokenizers==0.21.4
+scipy==1.12.0
+pyttsx3==2.99
